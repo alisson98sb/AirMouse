@@ -2,6 +2,7 @@ import cv2
 import mediapipe as mp
 import pyautogui
 import numpy as np
+import time
 
 mp_hands = mp.solutions.hands
 hands = mp_hands.Hands(max_num_hands=1)
@@ -11,8 +12,16 @@ wScr, hScr = pyautogui.size()
 
 cap = cv2.VideoCapture(0)
 
-# Estado para debouncing do clique
-clicking = False
+# Estado para controle do clique com temporizador
+fist_start_time = None  # Momento em que começou a fechar a mão
+click_executed = False  # Se o clique já foi executado neste ciclo
+CLICK_HOLD_TIME = 3.0  # Tempo necessário (em segundos) para executar o clique
+
+# Variáveis para suavização do movimento (smoothing)
+smooth_x = None  # Posição X suavizada
+smooth_y = None  # Posição Y suavizada
+SMOOTHING_OPEN = 0.5  # Fator de suavização quando mão está aberta (0-1, maior = mais responsivo)
+SMOOTHING_CLOSED = 0.08  # Fator de suavização quando mão está fechada (menor = mais suave)
 
 def is_hand_closed(lmList):
     """Detecta se a mão está fechada verificando se os dedos estão dobrados"""
@@ -65,26 +74,89 @@ while True:
             mouse_x = max(0, min(wScr - 1, mouse_x))
             mouse_y = max(0, min(hScr - 1, mouse_y))
 
-            pyautogui.moveTo(mouse_x, mouse_y)
-
-            # Clique com debouncing (quando a mão está fechada)
+            # Detecta se a mão está fechada ANTES de mover o cursor
             hand_closed = is_hand_closed(lmList)
 
-            if hand_closed and not clicking:
-                pyautogui.click()
-                clicking = True
-            elif not hand_closed:
-                clicking = False
+            # Aplica suavização (EMA - Exponential Moving Average)
+            # Escolhe fator de suavização baseado no estado da mão
+            alpha = SMOOTHING_CLOSED if hand_closed else SMOOTHING_OPEN
 
-            # Feedback visual do estado de clique
-            color = (0, 255, 0) if clicking else (255, 0, 0)
+            # Inicializa smooth_x e smooth_y se for a primeira vez
+            if smooth_x is None or smooth_y is None:
+                smooth_x = mouse_x
+                smooth_y = mouse_y
+            else:
+                # EMA: novo_valor = alpha * valor_atual + (1 - alpha) * valor_anterior
+                smooth_x = alpha * mouse_x + (1 - alpha) * smooth_x
+                smooth_y = alpha * mouse_y + (1 - alpha) * smooth_y
 
-            # Desenha círculo no indicador
-            cv2.circle(img, (x1, y1), 15, color, cv2.FILLED)
+            # Move o cursor usando a posição suavizada
+            pyautogui.moveTo(int(smooth_x), int(smooth_y))
 
-            # Mostra estado no vídeo
-            status_text = f"{'MAO FECHADA - CLICANDO' if clicking else 'MAO ABERTA - Movendo'}"
-            cv2.putText(img, status_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+            if hand_closed:
+                # Mão fechada detectada
+                if fist_start_time is None:
+                    # Primeira vez que detecta mão fechada
+                    fist_start_time = time.time()
+                    click_executed = False
+
+                # Calcula quanto tempo a mão está fechada
+                elapsed_time = time.time() - fist_start_time
+
+                # Verifica se completou 3 segundos
+                if elapsed_time >= CLICK_HOLD_TIME and not click_executed:
+                    pyautogui.click()
+                    click_executed = True
+
+                # Feedback visual - progresso do temporizador
+                progress = min(elapsed_time / CLICK_HOLD_TIME, 1.0)
+
+                # Cor do indicador baseada no progresso
+                if click_executed:
+                    color = (0, 255, 0)  # Verde - clique executado
+                else:
+                    # Gradiente de amarelo para verde
+                    color = (0, int(255 * progress), 255)
+
+                # Desenha círculo no indicador
+                cv2.circle(img, (x1, y1), 15, color, cv2.FILLED)
+
+                # Desenha barra de progresso
+                bar_width = 200
+                bar_height = 30
+                bar_x = 10
+                bar_y = 50
+
+                # Fundo da barra
+                cv2.rectangle(img, (bar_x, bar_y), (bar_x + bar_width, bar_y + bar_height), (50, 50, 50), -1)
+
+                # Progresso
+                progress_width = int(bar_width * progress)
+                cv2.rectangle(img, (bar_x, bar_y), (bar_x + progress_width, bar_y + bar_height), color, -1)
+
+                # Borda da barra
+                cv2.rectangle(img, (bar_x, bar_y), (bar_x + bar_width, bar_y + bar_height), (255, 255, 255), 2)
+
+                # Texto do temporizador
+                timer_text = f"{elapsed_time:.1f}s / {CLICK_HOLD_TIME:.1f}s"
+                cv2.putText(img, timer_text, (bar_x + 50, bar_y + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+
+                # Status
+                if click_executed:
+                    status_text = "CLIQUE EXECUTADO!"
+                else:
+                    status_text = f"Mantenha a mao fechada..."
+                cv2.putText(img, status_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+
+            else:
+                # Mão aberta - reseta o temporizador
+                fist_start_time = None
+                click_executed = False
+
+                # Feedback visual normal
+                color = (255, 0, 0)  # Vermelho - modo de movimento
+                cv2.circle(img, (x1, y1), 15, color, cv2.FILLED)
+                cv2.putText(img, "Movendo cursor", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
 
             mp_draw.draw_landmarks(img, handLms, mp_hands.HAND_CONNECTIONS)
 
